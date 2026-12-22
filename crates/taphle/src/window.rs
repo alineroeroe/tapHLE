@@ -635,7 +635,12 @@ impl Window {
                 //
                 // Events with no window at all — a controller, a quit — carry
                 // no id and are left alone.
-                if e.get_window_id().is_some_and(|id| id != self.window_id) {
+                // A key press when no window has keyboard focus carries window
+                // id 0 rather than none. That happens on Android, where the
+                // Back button arrives this way, and it is not somebody else's.
+                if e.get_window_id()
+                    .is_some_and(|id| id != 0 && id != self.window_id)
+                {
                     continue;
                 }
                 match e {
@@ -822,6 +827,14 @@ impl Window {
                         log!("Deferring iOS background handling until app-did-enter-background.");
                         continue;
                     }
+                    // Android takes the drawing surface away as the app goes
+                    // into the background, and an app ending then gets stuck
+                    // drawing its last frame. End it when it comes back
+                    // instead, when there is a surface to draw on again.
+                    if cfg!(target_os = "android") {
+                        log!("Deferring Android background handling until the app is back.");
+                        continue;
+                    }
                     log!("Received app-will-resign-active event.");
                     assert!(self.high_priority_event.is_none());
                     self.high_priority_event = Some(Event::AppWillResignActive);
@@ -839,6 +852,14 @@ impl Window {
                         self.high_priority_event = Some(Event::AppWillResignActive);
                         self.enable_event_polling = false;
                     }
+                    continue;
+                }
+                E::AppDidEnterForeground { .. } if cfg!(target_os = "android") => {
+                    log!("Back from the background: exiting guest run.");
+                    if self.high_priority_event.is_none() {
+                        self.high_priority_event = Some(Event::AppWillResignActive);
+                    }
+                    self.enable_event_polling = false;
                     continue;
                 }
                 E::AppTerminating { .. } => {
@@ -932,6 +953,17 @@ impl Window {
                         E::FingerDown { .. } => Event::TouchesDown(map),
                         _ => unreachable!(),
                     }
+                }
+                // On a phone, Back is how somebody leaves a full-screen app.
+                // It ends the app the way the close button of a desktop
+                // window does, and the library is shown again.
+                E::KeyDown {
+                    keycode: Some(sdl2::keyboard::Keycode::AcBack),
+                    repeat: false,
+                    ..
+                } if cfg!(any(target_os = "android", target_os = "ios")) => {
+                    log!("Back pressed, ending the app.");
+                    Event::Quit
                 }
                 E::KeyDown {
                     keycode: Some(sdl2::keyboard::Keycode::F12),

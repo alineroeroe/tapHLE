@@ -50,6 +50,15 @@ pub extern "C" fn SDL_main(
         Ok(()) => 0,
         Err(error) => {
             sdl2::log::log(&format!("tapHLE frontend error: {error}"));
+            // Logcat is out of reach for most people. Returning ends the
+            // activity, so leave the reason somewhere they can find it.
+            if let Ok(mut file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(platform::storage::frontend_dir().join(platform::storage::LOG_FILE))
+            {
+                let _ = writeln!(file, "tapHLE frontend error: {error}");
+            }
             1
         }
     }

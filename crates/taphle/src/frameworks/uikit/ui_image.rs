@@ -76,8 +76,13 @@ pub const CLASSES: ClassExports = objc_classes! {
     }
     // TODO: figure out whether this is actually correct in all cases
     let bundle: id = msg_class![env; NSBundle mainBundle];
-    let path: id = msg![env; bundle pathForResource:name ofType:nil];
+    let mut path: id = msg![env; bundle pathForResource:name ofType:nil];
     let name_str = ns_string::to_rust_string(env, name).to_string();
+    // Since iOS 4, the name may leave out the ".png" extension.
+    if path == nil && !name_str.contains('.') {
+        let png = ns_string::get_static_str(env, "png");
+        path = msg![env; bundle pathForResource:name ofType:png];
+    }
     if path == nil {
         log!("Warning: [UIImage imageNamed:{:?}] => nil", name_str);
         return nil;

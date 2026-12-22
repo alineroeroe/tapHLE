@@ -1,0 +1,95 @@
+name: Android APK
+on:
+  push:
+    branches: ["android-mittens"]
+permissions:
+  contents: read
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get submodules
+        run: |
+          git submodule update --init --recursive --depth 1 || git submodule update --init --recursive
+          # Part of SDL's example project, which this build doesn't use.
+          rm vendor/SDL/android-project/gradle/wrapper/gradle-wrapper.jar
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+      # The same signing key for every build, so that a newer APK installs
+      # over an older one. It is a debug key, kept as a secret of this fork.
+      - name: Signing key
+        env:
+          KEY: ${{ secrets.ANDROID_DEBUG_KEYSTORE }}
+        run: |
+          test -n "$KEY"
+          echo "$KEY" | base64 -d > "$RUNNER_TEMP/taphle-debug.keystore"
+      - name: Install Android tools
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          (yes || true) | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" "platforms;android-31" "ndk;25.2.9519653"
+      - name: Install Boost headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libboost-dev
+          mkdir -p vendor/boost
+          cp -r /usr/include/boost vendor/boost/boost
+      - name: Install Rust target
+        run: |
+          rustup toolchain install || rustup show
+          rustc --version
+          rustup target add aarch64-linux-android
+          cargo install cargo-ndk --version 3.5.4 --locked
+      - name: Build for phones only
+        run: |
+          sed -i 's/abiFilters("arm64-v8a", "x86_64")/abiFilters("arm64-v8a")/; s/arrayListOf("arm64", "x86_64")/arrayListOf("arm64")/' platforms/android/app/build.gradle.kts
+          grep -q 'abiFilters("arm64-v8a")' platforms/android/app/build.gradle.kts
+          grep -q 'arrayListOf("arm64")' platforms/android/app/build.gradle.kts
+      - name: Build APK
+        working-directory: platforms/android
+        run: |
+          # The cargo-ndk plugin insists on this file, which Android Studio
+          # would normally have written.
+          # Everything must come from the one NDK the project asks for. The
+          # runner's default NDK is newer, and C++ compiled with it does not
+          # work with the older libc++_shared.so that ends up in the APK.
+          NDK="$ANDROID_HOME/ndk/25.2.9519653"
+          test -d "$NDK"
+          export ANDROID_NDK="$NDK" ANDROID_NDK_HOME="$NDK" ANDROID_NDK_ROOT="$NDK" ANDROID_NDK_LATEST_HOME="$NDK" NDK_HOME="$NDK"
+          printf 'sdk.dir=%s\nndk.dir=%s\n' "$ANDROID_HOME" "$NDK" > local.properties
+          export CARGO_TERM_COLOR=never
+          # Gradle is told the key outright: left to find it in ~/.android,
+          # it made a new random key for every build instead.
+          gradle --no-daemon --console=plain assembleRelease \
+            -Pandroid.injected.signing.store.file="$RUNNER_TEMP/taphle-debug.keystore" \
+            -Pandroid.injected.signing.store.password=android \
+            -Pandroid.injected.signing.key.alias=androiddebugkey \
+            -Pandroid.injected.signing.key.password=android
+      - name: Check the signing key
+        run: |
+          APKSIGNER=$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          "$APKSIGNER" verify --print-certs platforms/android/app/build/outputs/apk/release/*.apk | tee /tmp/certs.txt
+          grep -q "SHA-256 digest: b293710c4af21bb41409d2824b7efb647ae57ce1f03988ddefb490558e4b311a" /tmp/certs.txt
+      - name: Check that the libraries fit together
+        run: |
+          mkdir -p /tmp/apk
+          unzip -o -q platforms/android/app/build/outputs/apk/release/*.apk 'lib/*' -d /tmp/apk
+          cd /tmp/apk/lib/arm64-v8a
+          for f in *.so; do echo "$f: $(readelf -p .comment "$f" | grep -oE 'clang version [0-9.]+' | sort -u | tr '\n' ' ')"; done
+          readelf -sW --dyn-syms libtapHLE_gui.so | awk '$7=="UND"{print $8}' | sed 's/@.*//' | grep '__ndk1' | sort -u > need.txt
+          readelf -sW --dyn-syms libc++_shared.so | awk '$7!="UND"{print $8}' | sed 's/@.*//' | sort -u > have.txt
+          comm -23 need.txt have.txt > missing.txt
+          if [ -s missing.txt ]; then echo "Missing from libc++_shared.so:"; head -20 missing.txt; exit 1; fi
+          echo "All C++ library symbols are present."
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tapHLE-android
+          path: platforms/android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error

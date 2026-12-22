@@ -300,8 +300,22 @@ pub fn run<A: Application>(
             {
                 let lease = tapHLE::AppWindowLease::new(sdl.clone(), video.clone(), window.clone());
                 app.hand_over(Some(lease));
+                // The emulator turns off the mouse events SDL makes from
+                // touches, because it reads the touches themselves. This
+                // interface reads only mouse events, so turn them back on, or
+                // it ignores every tap once an app has run.
+                sdl2::hint::set("SDL_TOUCH_MOUSE_EVENTS", "1");
                 request_gl(&video);
-                window.gl_make_current(&_gl_context)?;
+                // Coming back from the background, the surface can still be
+                // on its way back for a moment. Wait for it rather than end.
+                let mut attempts = 0;
+                while let Err(error) = window.gl_make_current(&_gl_context) {
+                    attempts += 1;
+                    if attempts >= 50 {
+                        return Err(format!("could not take the window back: {error}"));
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
                 let _ = video.gl_set_swap_interval(sdl2::video::SwapInterval::VSync);
                 event_pump = sdl.event_pump()?;
                 video.text_input().stop();

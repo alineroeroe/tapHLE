@@ -5,10 +5,11 @@
  */
 //! `UIWebView`.
 
+use crate::frameworks::core_graphics::CGRect;
 use crate::frameworks::foundation::ns_string::{get_static_str, to_rust_string};
 use crate::frameworks::foundation::NSUInteger;
-use crate::msg;
 use crate::objc::{id, msg_super, nil, objc_classes, ClassExports};
+use crate::{msg, msg_class};
 use std::borrow::Cow;
 
 pub const CLASSES: ClassExports = objc_classes! {
@@ -30,6 +31,22 @@ pub const CLASSES: ClassExports = objc_classes! {
 // whole thing over one view that was always going to be blank throws that away.
 - (id)initWithCoder:(id)coder {
     msg_super![env; this initWithCoder:coder]
+}
+
+// A real web view starts out opaque white, and shows that while its page
+// loads. Without an engine the page never comes, but the white still matters:
+// a transparent web view lets the screen underneath show through, so an app's
+// full-screen web page (Mittens' Disney store, opened from the logo) looks as
+// if nothing happened, while the invisible view takes every touch. White
+// makes it plain that a page is open, and the app's own close button, drawn
+// on top, stays visible.
+- (id)initWithFrame:(CGRect)frame {
+    let this: id = msg_super![env; this initWithFrame:frame];
+    if this != nil {
+        let white: id = msg_class![env; UIColor whiteColor];
+        () = msg![env; this setBackgroundColor:white];
+    }
+    this
 }
 
 - (())setScalesPageToFit:(bool)_scales {
